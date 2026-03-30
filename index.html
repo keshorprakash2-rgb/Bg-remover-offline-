@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI BG Remover | Cyberpunk</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+
+    <style>
+        /* Cyberpunk Theme Styles */
+        body {
+            background-color: #0a0a0a;
+            color: #e0e0e0;
+        }
+        
+        .neon-glow {
+            text-shadow: 0 0 10px #00f3ff, 0 0 20px #00f3ff;
+        }
+        
+        .neon-border {
+            border: 1px solid #00f3ff;
+            box-shadow: 0 0 15px rgba(0, 243, 255, 0.3), inset 0 0 15px rgba(0, 243, 255, 0.1);
+        }
+        
+        .neon-button {
+            transition: all 0.3s ease;
+            box-shadow: 0 0 10px rgba(0, 243, 255, 0.4);
+        }
+        
+        .neon-button:hover:not(:disabled) {
+            background-color: #00f3ff;
+            color: #000;
+            box-shadow: 0 0 25px rgba(0, 243, 255, 0.8);
+            text-shadow: none;
+        }
+
+        .neon-button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            box-shadow: none;
+            border-color: #555;
+            color: #555;
+        }
+        
+        /* Checkered background to show transparency */
+        .canvas-container {
+            background-color: #111;
+            background-image: 
+                linear-gradient(45deg, #222 25%, transparent 25%, transparent 75%, #222 75%, #222),
+                linear-gradient(45deg, #222 25%, transparent 25%, transparent 75%, #222 75%, #222);
+            background-size: 20px 20px;
+            background-position: 0 0, 10px 10px;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-start p-4 md:p-8 font-mono">
+
+    <header class="mb-10 text-center w-full max-w-2xl">
+        <h1 class="text-3xl md:text-5xl font-bold text-[#00f3ff] neon-glow tracking-widest uppercase">
+            NetRunner BG_RMV
+        </h1>
+        <p class="text-gray-400 mt-3 text-sm tracking-widest">Google AI Offline Processing node active</p>
+    </header>
+
+    <main class="w-full max-w-2xl flex flex-col gap-6">
+        
+        <div class="relative w-full neon-border rounded-lg bg-gray-900/50 p-6 text-center cursor-pointer hover:bg-gray-800/50 transition-colors" id="drop-zone">
+            <input type="file" id="image-upload" accept="image/*" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
+            <div class="flex flex-col items-center justify-center gap-3">
+                <svg class="w-10 h-10 text-[#00f3ff]" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+                <p class="text-[#00f3ff] font-semibold tracking-wider">INITIATE UPLOAD</p>
+                <p class="text-xs text-gray-400">Drag & Drop or Click to select an image</p>
+            </div>
+        </div>
+
+        <div class="w-full bg-black border border-gray-800 p-3 rounded font-mono text-xs md:text-sm text-[#00f3ff]">
+            > STATUS: <span id="status-text" class="animate-pulse">Awaiting input...</span>
+        </div>
+
+        <button id="process-btn" disabled class="neon-button w-full py-4 rounded-lg text-[#00f3ff] border border-[#00f3ff] font-bold tracking-widest uppercase flex items-center justify-center gap-2">
+            Extract Subject 🪄
+        </button>
+
+        <div id="result-wrapper" class="hidden w-full flex-col gap-4">
+            <div class="canvas-container neon-border rounded-lg overflow-hidden flex justify-center items-center min-h-[300px] w-full relative">
+                <canvas id="output-canvas" class="max-w-full max-h-[60vh] object-contain"></canvas>
+            </div>
+            
+            <button id="download-btn" class="neon-button w-full py-3 rounded-lg text-[#00f3ff] border border-[#00f3ff] font-bold tracking-widest uppercase">
+                Download HD Artifact
+            </button>
+        </div>
+
+    </main>
+
+    <img id="hidden-image" class="hidden" alt="Hidden input image">
+
+    <script>
+        const fileInput = document.getElementById('image-upload');
+        const hiddenImage = document.getElementById('hidden-image');
+        const processBtn = document.getElementById('process-btn');
+        const statusText = document.getElementById('status-text');
+        const resultWrapper = document.getElementById('result-wrapper');
+        const canvas = document.getElementById('output-canvas');
+        const ctx = canvas.getContext('2d');
+        const downloadBtn = document.getElementById('download-btn');
+
+        let selfieSegmentation;
+        let isModelReady = false;
+
+        // 1. Initialize MediaPipe
+        async function initAI() {
+            statusText.innerText = "Initializing neural network...";
+            
+            selfieSegmentation = new SelfieSegmentation({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`;
+            }});
+            
+            selfieSegmentation.setOptions({
+                modelSelection: 1, // 1 for General use, 0 for Landscape
+            });
+            
+            selfieSegmentation.onResults(onResults);
+            
+            // Dummy run to force model download/initialization
+            // Creating a blank 1x1 canvas to send
+            const dummyCanvas = document.createElement('canvas');
+            dummyCanvas.width = 1; dummyCanvas.height = 1;
+            try {
+                await selfieSegmentation.send({image: dummyCanvas});
+                isModelReady = true;
+                statusText.innerText = "Network ready. Awaiting input...";
+            } catch (e) {
+                console.error(e);
+                statusText.innerText = "ERR: Initialization failed.";
+            }
+        }
+
+        // Run initialization on load
+        window.addEventListener('DOMContentLoaded', initAI);
+
+        // 2. Handle File Upload
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            statusText.innerText = `Loading artifact: ${file.name}...`;
+            
+            const url = URL.createObjectURL(file);
+            hiddenImage.onload = () => {
+                statusText.innerText = "Artifact loaded. Ready for extraction.";
+                processBtn.disabled = !isModelReady;
+                resultWrapper.classList.add('hidden'); // Hide previous result
+            };
+            hiddenImage.src = url;
+        });
+
+        // 3. Process Image
+        processBtn.addEventListener('click', async () => {
+            if (!hiddenImage.src) return;
+            
+            processBtn.disabled = true;
+            processBtn.innerHTML = `
+                <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-[#00f3ff]" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                Processing...
+            `;
+            statusText.innerText = "Computing spatial segmentation mask... This may take a moment.";
+            
+            try {
+                await selfieSegmentation.send({image: hiddenImage});
+            } catch (error) {
+                console.error(error);
+                statusText.innerText = "ERR: Extraction failed.";
+                resetProcessButton();
+            }
+        });
+
+        // 4. Handle MediaPipe Results (The Canvas Magic)
+        function onResults(results) {
+            // Set canvas size to native image size for HD output
+            canvas.width = hiddenImage.naturalWidth;
+            canvas.height = hiddenImage.naturalHeight;
+
+            ctx.save();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Step A: Draw the original image normally
+            ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+
+            // Step B: Set composite mode to destination-in
+            // This keeps the existing canvas pixels ONLY where the next drawn shape (the mask) is opaque.
+            ctx.globalCompositeOperation = 'destination-in';
+
+            // Step C: Draw the segmentation mask
+            ctx.drawImage(results.segmentationMask, 0, 0, canvas.width, canvas.height);
+
+            ctx.restore();
+
+            // Update UI
+            statusText.innerText = "Extraction complete. Artifact secured.";
+            resetProcessButton();
+            resultWrapper.classList.remove('hidden');
+            resultWrapper.classList.add('flex');
+        }
+
+        function resetProcessButton() {
+            processBtn.disabled = false;
+            processBtn.innerHTML = "Extract Subject 🪄";
+        }
+
+        // 5. Download Functionality
+        downloadBtn.addEventListener('click', () => {
+            const link = document.createElement('a');
+            link.download = `extracted_${Date.now()}.png`;
+            // Save as high quality PNG to preserve transparency
+            link.href = canvas.toDataURL('image/png', 1.0);
+            link.click();
+            statusText.innerText = "Artifact downloaded.";
+        });
+    </script>
+</body>
+</html>
